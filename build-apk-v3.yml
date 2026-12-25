@@ -1,0 +1,372 @@
+name: Build Tamil Voice Assistant
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Create Android project
+        shell: bash
+        run: |
+          set -e
+
+          mkdir -p app/src/main/java/com/vasantham/tamilvoice
+          mkdir -p app/src/main/res/layout
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/xml
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = "TamilVoiceAssistant"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.vasantham.tamilvoice"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.vasantham.tamilvoice"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.15.0")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("com.google.android.material:material:1.12.0")
+              implementation("androidx.activity:activity-ktx:1.10.0")
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+
+              <application
+                  android:allowBackup="true"
+                  android:label="Tamil Voice Assistant"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.TamilVoiceAssistant">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".MyAccessibilityService"
+                      android:exported="false"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService"/>
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config"/>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/vasantham/tamilvoice/MainActivity.kt <<'EOF'
+          package com.vasantham.tamilvoice
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.speech.RecognizerIntent
+          import android.widget.Button
+          import android.widget.TextView
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.appcompat.app.AppCompatActivity
+
+          class MainActivity : AppCompatActivity() {
+              private lateinit var status: TextView
+
+              private val speech = registerForActivityResult(
+                  ActivityResultContracts.StartActivityForResult()
+              ) { result ->
+                  if (result.resultCode == Activity.RESULT_OK) {
+                      val text = result.data
+                          ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                          ?.firstOrNull()
+                          ?: return@registerForActivityResult
+
+                      status.text = "நீங்கள் சொன்னது: $text"
+                      VoiceCommand.execute(this, text)
+                  }
+              }
+
+              private val microphone = registerForActivityResult(
+                  ActivityResultContracts.RequestPermission()
+              ) { granted ->
+                  if (granted) listen()
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+
+                  status = findViewById(R.id.status)
+
+                  findViewById<Button>(R.id.mic).setOnClickListener {
+                      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                          PackageManager.PERMISSION_GRANTED) {
+                          listen()
+                      } else {
+                          microphone.launch(Manifest.permission.RECORD_AUDIO)
+                      }
+                  }
+
+                  findViewById<Button>(R.id.accessibility).setOnClickListener {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  }
+              }
+
+              private fun listen() {
+                  speech.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ta-IN")
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ta-IN")
+                      putExtra(RecognizerIntent.EXTRA_PROMPT, "தமிழில் பேசுங்கள்")
+                  })
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/vasantham/tamilvoice/VoiceCommand.kt <<'EOF'
+          package com.vasantham.tamilvoice
+
+          import android.accessibilityservice.AccessibilityService
+          import android.content.Context
+          import android.content.Intent
+          import android.provider.Settings
+          import android.widget.Toast
+
+          object VoiceCommand {
+              fun execute(context: Context, raw: String) {
+                  val text = raw.lowercase()
+
+                  when {
+                      text.contains("chrome") ->
+                          openApp(context, "com.android.chrome")
+
+                      text.contains("youtube") || text.contains("யூடியூப்") ->
+                          openApp(context, "com.google.android.youtube")
+
+                      text.contains("whatsapp") || text.contains("வாட்ஸ்அப்") ->
+                          openApp(context, "com.whatsapp")
+
+                      text.contains("back") || text.contains("பேக்") ||
+                      text.contains("பின்செல்") ->
+                          MyAccessibilityService.instance?.performGlobalAction(
+                              AccessibilityService.GLOBAL_ACTION_BACK)
+
+                      text.contains("home") || text.contains("ஹோம்") ||
+                      text.contains("முகப்பு") ->
+                          MyAccessibilityService.instance?.performGlobalAction(
+                              AccessibilityService.GLOBAL_ACTION_HOME)
+
+                      text.contains("recent") || text.contains("ரீசென்ட்") ->
+                          MyAccessibilityService.instance?.performGlobalAction(
+                              AccessibilityService.GLOBAL_ACTION_RECENTS)
+
+                      text.contains("screenshot") || text.contains("ஸ்கிரீன்ஷாட்") ->
+                          MyAccessibilityService.instance?.performGlobalAction(
+                              AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
+
+                      text.contains("wifi") || text.contains("வைஃபை") ->
+                          context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+
+                      else ->
+                          Toast.makeText(
+                              context,
+                              "இந்த command இன்னும் சேர்க்கப்படவில்லை.",
+                              Toast.LENGTH_SHORT
+                          ).show()
+                  }
+              }
+
+              private fun openApp(context: Context, packageName: String) {
+                  val intent = context.packageManager.getLaunchIntentForPackage(packageName)
+
+                  if (intent != null) {
+                      context.startActivity(intent)
+                  } else {
+                      Toast.makeText(
+                          context,
+                          "இந்த app phone-ல் இல்லை.",
+                          Toast.LENGTH_SHORT
+                      ).show()
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/vasantham/tamilvoice/MyAccessibilityService.kt <<'EOF'
+          package com.vasantham.tamilvoice
+
+          import android.accessibilityservice.AccessibilityService
+          import android.view.accessibility.AccessibilityEvent
+
+          class MyAccessibilityService : AccessibilityService() {
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  instance = this
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+              override fun onInterrupt() {}
+
+              override fun onDestroy() {
+                  if (instance === this) instance = null
+                  super.onDestroy()
+              }
+
+              companion object {
+                  var instance: MyAccessibilityService? = null
+              }
+          }
+          EOF
+
+          cat > app/src/main/res/layout/activity_main.xml <<'EOF'
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical"
+              android:padding="24dp">
+
+              <TextView
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:text="தமிழ் Voice Assistant"
+                  android:textSize="28sp"
+                  android:textStyle="bold"
+                  android:layout_marginBottom="20dp"/>
+
+              <TextView
+                  android:id="@+id/status"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:text="Mic அழுத்தி தமிழில் பேசுங்கள்"
+                  android:textSize="17sp"
+                  android:layout_marginBottom="20dp"/>
+
+              <Button
+                  android:id="@+id/mic"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:text="🎤 பேசு"/>
+
+              <Button
+                  android:id="@+id/accessibility"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:text="Accessibility Settings"
+                  android:layout_marginTop="12dp"/>
+          </LinearLayout>
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="app_name">Tamil Voice Assistant</string>
+              <string name="accessibility_description">தமிழ் voice commands செயல்படுத்த உதவும்.</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/values/themes.xml <<'EOF'
+          <resources>
+              <style name="Theme.TamilVoiceAssistant" parent="Theme.Material3.DayNight.NoActionBar"/>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/xml/accessibility_service_config.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeAllMask"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canRetrieveWindowContent="true"
+              android:canPerformGestures="true"
+              android:notificationTimeout="100"/>
+          EOF
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: TamilVoiceAssistant-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
